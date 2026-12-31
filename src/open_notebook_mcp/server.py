@@ -136,7 +136,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     # Notes API
     Capability(
         name="list_notes",
-        summary="Get all notes with optional filtering.",
+        summary="Get a page of notes, optionally filtered by notebook.",
         tags=("notes", "list", "query"),
         args={"notebook_id": "Optional[str]", "limit": "int", "offset": "int"},
         returns="dict[str, Any]",
@@ -336,7 +336,7 @@ async def make_request(
             raise Exception(f"API request failed: {error_msg}")
 
 
-def _default_model_error(error_code: str, message: str, hint: str) -> ToolError:
+def _tool_error(error_code: str, message: str, hint: str) -> ToolError:
     return ToolError(json.dumps({
         "error_code": error_code,
         "message": message,
@@ -350,7 +350,7 @@ async def _resolve_default_ask_model_id() -> str:
     try:
         defaults = await make_request("GET", "/api/models/defaults")
     except Exception:
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODELS_FETCH_FAILED",
             "Could not retrieve Open Notebook default models; the ask request was not sent.",
             "Check that Open Notebook is available and OPEN_NOTEBOOK_PASSWORD is correct.",
@@ -358,7 +358,7 @@ async def _resolve_default_ask_model_id() -> str:
 
     required_fields = {"default_tools_model", "default_chat_model"}
     if not isinstance(defaults, dict) or not required_fields.issubset(defaults):
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODELS_INVALID_RESPONSE",
             "Open Notebook returned an invalid default-model response; the ask request was not sent.",
             "The response must include default_tools_model and default_chat_model as strings or null.",
@@ -368,7 +368,7 @@ async def _resolve_default_ask_model_id() -> str:
     for field in ("default_tools_model", "default_chat_model"):
         value = defaults[field]
         if value is not None and not isinstance(value, str):
-            raise _default_model_error(
+            raise _tool_error(
                 "DEFAULT_MODELS_INVALID_RESPONSE",
                 "Open Notebook returned an invalid default-model response; the ask request was not sent.",
                 "The response must include default_tools_model and default_chat_model as strings or null.",
@@ -378,7 +378,7 @@ async def _resolve_default_ask_model_id() -> str:
 
     model_id = model_ids["default_tools_model"] or model_ids["default_chat_model"]
     if model_id is None:
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODEL_NOT_CONFIGURED",
             "Neither a default tools model nor a default chat model is configured; the ask request was not sent.",
             "Configure a default tools model or default chat model in Open Notebook's model settings.",
@@ -635,7 +635,7 @@ async def list_notes(
     limit: int = 20,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Get all notes with optional filtering.
+    """Get a page of notes, optionally filtered by notebook.
     
     Args:
         notebook_id: Optional notebook ID to filter by
@@ -646,14 +646,24 @@ async def list_notes(
         Dictionary with notes list and metadata
     """
     limit = max(1, min(limit, MAX_LIMIT))
-    params = {"limit": limit, "offset": offset}
+    offset = max(0, offset)
+    # Request a prefix so offset is applied exactly once even if the API
+    # starts honoring pagination parameters.
+    params = {"limit": offset + limit, "offset": 0}
     if notebook_id is not None:
         params["notebook_id"] = notebook_id
-    
+
     notes = await make_request("GET", "/api/notes", params=params)
+    if not isinstance(notes, list):
+        raise _tool_error(
+            "INVALID_NOTES_RESPONSE",
+            "Open Notebook did not return a list of notes.",
+            "Check the Open Notebook notes API version.",
+        )
+    notes = notes[offset:offset + limit]
     return {
         "request_id": generate_request_id(),
-        "count": len(notes) if isinstance(notes, list) else 0,
+        "count": len(notes),
         "notes": notes,
     }
 
