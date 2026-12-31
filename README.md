@@ -220,6 +220,9 @@ note = create_note(
 )
 ```
 
+`update_note` accepts `note_id` and optional `title` and `content`. Remove
+`topics` from update calls because the upstream update API ignores it.
+
 #### Searching and Asking Questions
 
 `ask_simple` uses the Open Notebook default model settings. This changes its

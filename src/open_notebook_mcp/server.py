@@ -165,7 +165,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         name="update_note",
         summary="Update a note linked only to unprotected notebooks.",
         tags=("notes", "update", "write"),
-        args={"note_id": "str", "title": "Optional[str]", "content": "Optional[str]", "topics": "Optional[list[str]]"},
+        args={"note_id": "str", "title": "Optional[str]", "content": "Optional[str]"},
         returns="dict[str, Any]",
         example={"note_id": "note:abc123", "title": "Updated Title"},
         typical_bytes=1500,
@@ -763,7 +763,6 @@ async def update_note(
     note_id: str,
     title: Optional[str] = None,
     content: Optional[str] = None,
-    topics: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Update a note linked only to unprotected notebooks.
 
@@ -771,7 +770,6 @@ async def update_note(
         note_id: Note ID
         title: Optional new title
         content: Optional new content
-        topics: Optional list of topics
 
     Returns:
         Updated note details
@@ -782,8 +780,6 @@ async def update_note(
         data["title"] = title
     if content is not None:
         data["content"] = content
-    if topics is not None:
-        data["topics"] = topics
 
     note = await make_request("PUT", f"/api/notes/{note_id}", json_data=data)
     return {
