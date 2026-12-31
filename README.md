@@ -208,6 +208,11 @@ source = create_source(
 sources = list_sources(notebook_id=notebook_id, limit=20)
 ```
 
+#### Listing Notes
+
+Use `list_notes(notebook_id=notebook_id, limit=20, offset=0)` to read a page.
+`count` is the number of notes on that page.
+
 #### Creating Notes
 
 ```python
