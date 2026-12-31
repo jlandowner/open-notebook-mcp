@@ -164,3 +164,11 @@ if __name__ == "__main__":
     print("✓ test_search_capabilities_limit passed")
 
     print("\n✅ All tests passed!")
+
+
+def test_update_note_public_inputs_match_discovery():
+    fields = {"note_id", "title", "content"}
+    tools = asyncio.run(server.mcp.list_tools())
+    tool = next(t for t in tools if t.name == "update_note")
+    assert set(tool.model_dump(by_alias=True)["inputSchema"]["properties"]) == fields
+    assert set(next(c.args for c in server.CAPABILITIES if c.name == "update_note")) == fields
