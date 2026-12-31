@@ -220,14 +220,19 @@ note = create_note(
 )
 ```
 
+Use `list_notes(notebook_id=notebook_id, limit=20, offset=0)` to read a page.
+`count` is the number of notes on that page. `update_note` accepts `note_id`
+and optional `title` and `content`. Remove `topics` from update calls because
+the upstream update API ignores it.
+
 #### Searching and Asking Questions
 
-`ask_simple` uses the Open Notebook default model settings. This changes its
-public MCP input schema: remove `strategy_model`, `answer_model`, and
-`final_answer_model` from existing calls. The server reads the defaults on each
+`ask_simple` and `ask_question` use the Open Notebook default model settings.
+To migrate existing calls, remove `strategy_model`, `answer_model`, and
+`final_answer_model`. The server reads the defaults on each
 call, preferring `default_tools_model` and falling back to `default_chat_model`,
 so settings changes take effect without restarting the MCP server. `ask_question`
-continues to accept explicit model IDs.
+returns the final answer in `result.answer`, omitting intermediate stream events.
 
 ```python
 # Search content

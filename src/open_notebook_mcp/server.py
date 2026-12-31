@@ -13,6 +13,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
+from open_notebook_mcp.core import final_ask_answer
+
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("open-notebook-mcp")
 
@@ -136,7 +138,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     # Notes API
     Capability(
         name="list_notes",
-        summary="Get all notes with optional filtering.",
+        summary="Get a page of notes, optionally filtered by notebook.",
         tags=("notes", "list", "query"),
         args={"notebook_id": "Optional[str]", "limit": "int", "offset": "int"},
         returns="dict[str, Any]",
@@ -165,7 +167,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         name="update_note",
         summary="Update a note linked only to unprotected notebooks.",
         tags=("notes", "update", "write"),
-        args={"note_id": "str", "title": "Optional[str]", "content": "Optional[str]", "topics": "Optional[list[str]]"},
+        args={"note_id": "str", "title": "Optional[str]", "content": "Optional[str]"},
         returns="dict[str, Any]",
         example={"note_id": "note:abc123", "title": "Updated Title"},
         typical_bytes=1500,
@@ -182,11 +184,11 @@ CAPABILITIES: tuple[Capability, ...] = (
     ),
     Capability(
         name="ask_question",
-        summary="Ask a question about your content with detailed control.",
+        summary="Get a final answer using the current Open Notebook default model.",
         tags=("search", "ask", "ai", "question"),
-        args={"question": "str", "strategy_model": "str", "answer_model": "str", "final_answer_model": "str"},
+        args={"question": "str", "notebook_id": "Optional[str]"},
         returns="dict[str, Any]",
-        example={"question": "What are the main AI applications?", "strategy_model": "model:abc", "answer_model": "model:abc", "final_answer_model": "model:abc"},
+        example={"question": "What are the main AI applications?"},
         typical_bytes=5000,
     ),
     Capability(
@@ -312,6 +314,9 @@ async def make_request(
             
             r.raise_for_status()
             
+            if endpoint == "/api/search/ask":
+                return {"answer": final_ask_answer(r.text)}
+
             # Handle empty responses
             if not r.text:
                 return {"message": "Success"}
@@ -336,7 +341,7 @@ async def make_request(
             raise Exception(f"API request failed: {error_msg}")
 
 
-def _default_model_error(error_code: str, message: str, hint: str) -> ToolError:
+def _tool_error(error_code: str, message: str, hint: str) -> ToolError:
     return ToolError(json.dumps({
         "error_code": error_code,
         "message": message,
@@ -350,7 +355,7 @@ async def _resolve_default_ask_model_id() -> str:
     try:
         defaults = await make_request("GET", "/api/models/defaults")
     except Exception:
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODELS_FETCH_FAILED",
             "Could not retrieve Open Notebook default models; the ask request was not sent.",
             "Check that Open Notebook is available and OPEN_NOTEBOOK_PASSWORD is correct.",
@@ -358,7 +363,7 @@ async def _resolve_default_ask_model_id() -> str:
 
     required_fields = {"default_tools_model", "default_chat_model"}
     if not isinstance(defaults, dict) or not required_fields.issubset(defaults):
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODELS_INVALID_RESPONSE",
             "Open Notebook returned an invalid default-model response; the ask request was not sent.",
             "The response must include default_tools_model and default_chat_model as strings or null.",
@@ -368,7 +373,7 @@ async def _resolve_default_ask_model_id() -> str:
     for field in ("default_tools_model", "default_chat_model"):
         value = defaults[field]
         if value is not None and not isinstance(value, str):
-            raise _default_model_error(
+            raise _tool_error(
                 "DEFAULT_MODELS_INVALID_RESPONSE",
                 "Open Notebook returned an invalid default-model response; the ask request was not sent.",
                 "The response must include default_tools_model and default_chat_model as strings or null.",
@@ -378,7 +383,7 @@ async def _resolve_default_ask_model_id() -> str:
 
     model_id = model_ids["default_tools_model"] or model_ids["default_chat_model"]
     if model_id is None:
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODEL_NOT_CONFIGURED",
             "Neither a default tools model nor a default chat model is configured; the ask request was not sent.",
             "Configure a default tools model or default chat model in Open Notebook's model settings.",
@@ -635,7 +640,7 @@ async def list_notes(
     limit: int = 20,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Get all notes with optional filtering.
+    """Get a page of notes, optionally filtered by notebook.
     
     Args:
         notebook_id: Optional notebook ID to filter by
@@ -646,14 +651,24 @@ async def list_notes(
         Dictionary with notes list and metadata
     """
     limit = max(1, min(limit, MAX_LIMIT))
-    params = {"limit": limit, "offset": offset}
+    offset = max(0, offset)
+    # Request a prefix so offset is applied exactly once even if the API
+    # starts honoring pagination parameters.
+    params = {"limit": offset + limit, "offset": 0}
     if notebook_id is not None:
         params["notebook_id"] = notebook_id
-    
+
     notes = await make_request("GET", "/api/notes", params=params)
+    if not isinstance(notes, list):
+        raise _tool_error(
+            "INVALID_NOTES_RESPONSE",
+            "Open Notebook did not return a list of notes.",
+            "Check the Open Notebook notes API version.",
+        )
+    notes = notes[offset:offset + limit]
     return {
         "request_id": generate_request_id(),
-        "count": len(notes) if isinstance(notes, list) else 0,
+        "count": len(notes),
         "notes": notes,
     }
 
@@ -763,7 +778,6 @@ async def update_note(
     note_id: str,
     title: Optional[str] = None,
     content: Optional[str] = None,
-    topics: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Update a note linked only to unprotected notebooks.
 
@@ -771,7 +785,6 @@ async def update_note(
         note_id: Note ID
         title: Optional new title
         content: Optional new content
-        topics: Optional list of topics
 
     Returns:
         Updated note details
@@ -782,8 +795,6 @@ async def update_note(
         data["title"] = title
     if content is not None:
         data["content"] = content
-    if topics is not None:
-        data["topics"] = topics
 
     note = await make_request("PUT", f"/api/notes/{note_id}", json_data=data)
     return {
@@ -828,40 +839,36 @@ async def search(
         "results": results,
     }
 
-@mcp.tool()
-async def ask_question(
-    question: str,
-    strategy_model: str,
-    answer_model: str,
-    final_answer_model: str,
-    notebook_id: Optional[str] = None,
-) -> dict[str, Any]:
-    """Ask a question about your content with detailed control.
-    
-    Args:
-        question: Question to ask
-        strategy_model: Model ID for strategy generation
-        answer_model: Model ID for answering
-        final_answer_model: Model ID for final answer synthesis
-        notebook_id: Optional notebook ID to limit context
-    
-    Returns:
-        Answer with sources and reasoning
-    """
+async def _ask_payload(question: str, notebook_id: Optional[str]) -> dict[str, str]:
+    model_id = await _resolve_default_ask_model_id()
     data = {
         "question": question,
-        "strategy_model": strategy_model,
-        "answer_model": answer_model,
-        "final_answer_model": final_answer_model,
+        "strategy_model": model_id,
+        "answer_model": model_id,
+        "final_answer_model": model_id,
     }
     if notebook_id is not None:
         data["notebook_id"] = notebook_id
-    
-    result = await make_request("POST", "/api/search/ask", json_data=data)
-    return {
-        "request_id": generate_request_id(),
-        "result": result,
-    }
+    return data
+
+
+@mcp.tool()
+async def ask_question(
+    question: str,
+    notebook_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Get a final answer using the current Open Notebook default model."""
+    data = await _ask_payload(question, notebook_id)
+    try:
+        result = await make_request("POST", "/api/search/ask", json_data=data)
+    except Exception:
+        raise _tool_error(
+            "ASK_FAILED",
+            "Open Notebook did not return a usable final answer.",
+            "Check the configured model and Open Notebook logs, then retry.",
+        ) from None
+    return {"request_id": generate_request_id(), "result": result}
+
 
 @mcp.tool()
 async def ask_simple(
@@ -877,16 +884,7 @@ async def ask_simple(
     Returns:
         Simple answer
     """
-    model_id = await _resolve_default_ask_model_id()
-    data = {
-        "question": question,
-        "strategy_model": model_id,
-        "answer_model": model_id,
-        "final_answer_model": model_id,
-    }
-    if notebook_id is not None:
-        data["notebook_id"] = notebook_id
-    
+    data = await _ask_payload(question, notebook_id)
     result = await make_request("POST", "/api/search/ask/simple", json_data=data)
     return {
         "request_id": generate_request_id(),

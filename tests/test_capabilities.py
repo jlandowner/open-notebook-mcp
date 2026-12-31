@@ -164,3 +164,32 @@ if __name__ == "__main__":
     print("✓ test_search_capabilities_limit passed")
 
     print("\n✅ All tests passed!")
+
+
+@pytest.mark.parametrize(("name", "fields"), [
+    ("ask_question", {"question", "notebook_id"}),
+    ("update_note", {"note_id", "title", "content"}),
+])
+def test_public_inputs_match_discovery(name, fields):
+    tools = asyncio.run(mcp.list_tools())
+    tool = next(t for t in tools if t.name == name)
+    assert set(tool.model_dump(by_alias=True)["inputSchema"]["properties"]) == fields
+    assert set(next(c.args for c in CAPABILITIES if c.name == name)) == fields
+
+
+@pytest.mark.parametrize(("offset", "expected"), [(1, [1, 2]), (3, [3]), (5, [])])
+@pytest.mark.parametrize("paginated", [True, False])
+def test_list_notes_page(monkeypatch, offset, expected, paginated):
+    async def request(method, endpoint, *, params):
+        assert (method, endpoint) == ("GET", "/api/notes")
+        assert params["notebook_id"] == "notebook:abc"
+        notes = [{"id": i} for i in range(4)]
+        if paginated:
+            start = params["offset"]
+            return notes[start:start + params["limit"]]
+        return notes
+
+    monkeypatch.setattr(server, "make_request", request)
+    page = asyncio.run(server.list_notes("notebook:abc", limit=2, offset=offset))
+    assert [n["id"] for n in page["notes"]] == expected
+    assert page["count"] == len(expected)
