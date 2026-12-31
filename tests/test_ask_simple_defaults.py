@@ -32,6 +32,8 @@ def upstream(monkeypatch):
                     json=settings["defaults_body"] or {"detail": "Request failed"},
                 )
             return httpx.Response(200, json=settings["defaults"])
+        if request.url.path == "/api/search/ask":
+            return httpx.Response(200, text=settings["stream"], headers={"Content-Type": "text/event-stream"})
         if request.url.path == "/api/search/ask/simple":
             return httpx.Response(200, json={"answer": "ok"})
         return httpx.Response(404)
@@ -163,3 +165,51 @@ def test_ask_simple_schema_has_no_model_arguments_or_public_model_tools():
     }
     assert model_management_tools.isdisjoint(listed)
     assert model_management_tools.isdisjoint({cap.name for cap in server.CAPABILITIES})
+
+
+def test_ask_question_uses_current_defaults_and_only_final_answer(upstream):
+    requests, settings = upstream
+    for model, event in [
+        ("model:tools", {"type": "final_answer", "content": "done"}),
+        ("model:chat", {"type": "complete", "final_answer": "done"}),
+    ]:
+        settings["stream"] = (
+            'data: {"type":"answer","content":"partial"}\n\n'
+            f'data: {json.dumps(event)}\n\n'
+        )
+        result = asyncio.run(server.ask_question("Question", "notebook:abc"))
+        assert result["result"] == {"answer": "done"}
+        assert json.loads(requests[-1].content) == {
+            "question": "Question",
+            "notebook_id": "notebook:abc",
+            "strategy_model": model,
+            "answer_model": model,
+            "final_answer_model": model,
+        }
+        settings["defaults"]["default_tools_model"] = None
+
+    settings["defaults"]["default_chat_model"] = None
+    with pytest.raises(ToolError, match="DEFAULT_MODEL_NOT_CONFIGURED"):
+        asyncio.run(server.ask_question("Question"))
+    assert requests[-1].url.path == "/api/models/defaults"
+
+
+@pytest.mark.parametrize("stream", [
+    'data: {"type":"answer","content":"partial"}\n\n',
+    'data: {"type":"error","content":"secret"}\n\n',
+    'data: invalid\n\n',
+])
+def test_ask_question_rejects_failed_stream(upstream, stream):
+    _, settings = upstream
+    settings["stream"] = stream
+    with pytest.raises(ToolError, match="ASK_FAILED") as exc:
+        asyncio.run(server.ask_question("Question"))
+    assert "secret" not in str(exc.value)
+
+
+def test_ask_question_public_inputs_match_discovery():
+    fields = {"question", "notebook_id"}
+    tools = asyncio.run(server.mcp.list_tools())
+    tool = next(t for t in tools if t.name == "ask_question")
+    assert set(tool.model_dump(by_alias=True)["inputSchema"]["properties"]) == fields
+    assert set(next(c.args for c in server.CAPABILITIES if c.name == "ask_question")) == fields

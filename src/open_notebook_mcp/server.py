@@ -13,6 +13,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
+from open_notebook_mcp.core import final_ask_answer
+
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("open-notebook-mcp")
 
@@ -182,11 +184,11 @@ CAPABILITIES: tuple[Capability, ...] = (
     ),
     Capability(
         name="ask_question",
-        summary="Ask a question about your content with detailed control.",
+        summary="Get a final answer using the current Open Notebook default model.",
         tags=("search", "ask", "ai", "question"),
-        args={"question": "str", "strategy_model": "str", "answer_model": "str", "final_answer_model": "str"},
+        args={"question": "str", "notebook_id": "Optional[str]"},
         returns="dict[str, Any]",
-        example={"question": "What are the main AI applications?", "strategy_model": "model:abc", "answer_model": "model:abc", "final_answer_model": "model:abc"},
+        example={"question": "What are the main AI applications?"},
         typical_bytes=5000,
     ),
     Capability(
@@ -312,6 +314,9 @@ async def make_request(
             
             r.raise_for_status()
             
+            if endpoint == "/api/search/ask":
+                return {"answer": final_ask_answer(r.text)}
+
             # Handle empty responses
             if not r.text:
                 return {"message": "Success"}
@@ -828,40 +833,36 @@ async def search(
         "results": results,
     }
 
-@mcp.tool()
-async def ask_question(
-    question: str,
-    strategy_model: str,
-    answer_model: str,
-    final_answer_model: str,
-    notebook_id: Optional[str] = None,
-) -> dict[str, Any]:
-    """Ask a question about your content with detailed control.
-    
-    Args:
-        question: Question to ask
-        strategy_model: Model ID for strategy generation
-        answer_model: Model ID for answering
-        final_answer_model: Model ID for final answer synthesis
-        notebook_id: Optional notebook ID to limit context
-    
-    Returns:
-        Answer with sources and reasoning
-    """
+async def _ask_payload(question: str, notebook_id: Optional[str]) -> dict[str, str]:
+    model_id = await _resolve_default_ask_model_id()
     data = {
         "question": question,
-        "strategy_model": strategy_model,
-        "answer_model": answer_model,
-        "final_answer_model": final_answer_model,
+        "strategy_model": model_id,
+        "answer_model": model_id,
+        "final_answer_model": model_id,
     }
     if notebook_id is not None:
         data["notebook_id"] = notebook_id
-    
-    result = await make_request("POST", "/api/search/ask", json_data=data)
-    return {
-        "request_id": generate_request_id(),
-        "result": result,
-    }
+    return data
+
+
+@mcp.tool()
+async def ask_question(
+    question: str,
+    notebook_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Get a final answer using the current Open Notebook default model."""
+    data = await _ask_payload(question, notebook_id)
+    try:
+        result = await make_request("POST", "/api/search/ask", json_data=data)
+    except Exception:
+        raise _default_model_error(
+            "ASK_FAILED",
+            "Open Notebook did not return a usable final answer.",
+            "Check the configured model and Open Notebook logs, then retry.",
+        ) from None
+    return {"request_id": generate_request_id(), "result": result}
+
 
 @mcp.tool()
 async def ask_simple(
@@ -877,16 +878,7 @@ async def ask_simple(
     Returns:
         Simple answer
     """
-    model_id = await _resolve_default_ask_model_id()
-    data = {
-        "question": question,
-        "strategy_model": model_id,
-        "answer_model": model_id,
-        "final_answer_model": model_id,
-    }
-    if notebook_id is not None:
-        data["notebook_id"] = notebook_id
-    
+    data = await _ask_payload(question, notebook_id)
     result = await make_request("POST", "/api/search/ask/simple", json_data=data)
     return {
         "request_id": generate_request_id(),
