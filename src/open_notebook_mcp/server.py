@@ -341,7 +341,7 @@ async def make_request(
             raise Exception(f"API request failed: {error_msg}")
 
 
-def _default_model_error(error_code: str, message: str, hint: str) -> ToolError:
+def _tool_error(error_code: str, message: str, hint: str) -> ToolError:
     return ToolError(json.dumps({
         "error_code": error_code,
         "message": message,
@@ -355,7 +355,7 @@ async def _resolve_default_ask_model_id() -> str:
     try:
         defaults = await make_request("GET", "/api/models/defaults")
     except Exception:
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODELS_FETCH_FAILED",
             "Could not retrieve Open Notebook default models; the ask request was not sent.",
             "Check that Open Notebook is available and OPEN_NOTEBOOK_PASSWORD is correct.",
@@ -363,7 +363,7 @@ async def _resolve_default_ask_model_id() -> str:
 
     required_fields = {"default_tools_model", "default_chat_model"}
     if not isinstance(defaults, dict) or not required_fields.issubset(defaults):
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODELS_INVALID_RESPONSE",
             "Open Notebook returned an invalid default-model response; the ask request was not sent.",
             "The response must include default_tools_model and default_chat_model as strings or null.",
@@ -373,7 +373,7 @@ async def _resolve_default_ask_model_id() -> str:
     for field in ("default_tools_model", "default_chat_model"):
         value = defaults[field]
         if value is not None and not isinstance(value, str):
-            raise _default_model_error(
+            raise _tool_error(
                 "DEFAULT_MODELS_INVALID_RESPONSE",
                 "Open Notebook returned an invalid default-model response; the ask request was not sent.",
                 "The response must include default_tools_model and default_chat_model as strings or null.",
@@ -383,7 +383,7 @@ async def _resolve_default_ask_model_id() -> str:
 
     model_id = model_ids["default_tools_model"] or model_ids["default_chat_model"]
     if model_id is None:
-        raise _default_model_error(
+        raise _tool_error(
             "DEFAULT_MODEL_NOT_CONFIGURED",
             "Neither a default tools model nor a default chat model is configured; the ask request was not sent.",
             "Configure a default tools model or default chat model in Open Notebook's model settings.",
@@ -856,7 +856,7 @@ async def ask_question(
     try:
         result = await make_request("POST", "/api/search/ask", json_data=data)
     except Exception:
-        raise _default_model_error(
+        raise _tool_error(
             "ASK_FAILED",
             "Open Notebook did not return a usable final answer.",
             "Check the configured model and Open Notebook logs, then retry.",
